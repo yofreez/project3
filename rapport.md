@@ -10,8 +10,8 @@
 7. Limites, difficultés rencontrées et pistes d’amélioration
 8. Conclusion
 9. Sources et références
-1. Objectif et périmètre
-La question de recherche est la suivante :
+
+## Objectif et périmètre
 Quels comportements de RevStealer et Rhadamanthys permettent de créer des règles de détection tout en limitant les faux positifs ?
 
 J’ai analysé cinq échantillons à partir de rapports de sandbox et de captures réseau, puis développé quatre règles Sigma. Contrairement à mon étude de Lumma et RedLine, j’ai privilégié les comportements locaux, les communications réseau étant moins exploitables pour la détection.
@@ -93,3 +93,218 @@ RHADA-02 présente une chaîne d’exécution comprenant `cmd.exe`, le renommage
 | RHADA-02 | `cmd.exe`, `Rebate.jpg.bat`, `Extract.scr` | Manipulations signalées | Processus, nom d’hôte, domaine | Connexions TCP non abouties |
 
 **Résultat de la comparaison :** les deux familles présentent des comportements locaux intéressants, mais les motifs retenus ne sont pas tous communs à tous les échantillons d’une même famille. Les règles ne peuvent donc pas être présentées comme des signatures universelles de RevStealer ou de Rhadamanthys.
+
+## 5. Développement et validation des règles Sigma
+
+**Sigma** permet de décrire des conditions de détection à partir de journaux d’événements. J’ai utilisé Zircolite
+
+### 5.1. Règle Sigma RevStealer  Persistance
+
+Ma première règle recherchait des modifications des clés de démarrage automatique pointant vers AppData ou Temp. Un test négatif a révélé un faux positif lié à une mise à jour légitime. J’ai donc ajouté les noms de composants observés.
+
+**Règle complète revstealer_persistence.yml**
+
+```yaml
+title: RevStealer Suspicious Registry Persistence
+id: 42b8bda2-61ce-4a81-91ef-7c81f932b001
+status: experimental
+description: Detects registry persistence associated with observed RevStealer components.
+author: Yohan Boux
+date: 2026-12-09
+
+logsource:
+    category: registry_set
+    product: windows
+detection:
+    selection_registry:
+        TargetObject|contains:
+            - '\CurrentVersion\Run\'
+            - '\Environment\UserInitMprLogonScript'
+    selection_location:
+        Details|contains:
+            - '\AppData\'
+            - '\Temp\'
+            - '%LOCALAPPDATA%'
+            - '%APPDATA%'
+            - '%TEMP%'
+    selection_component:
+        Details|contains:
+            - 'OneNoteShellManager.exe'
+            - 'OneNoteRuntimeBroker.exe'
+    condition: selection_registry and selection_location and selection_component
+falsepositives:
+    - Legitimate applications using identical executable names and persistence mechanisms
+level: high
+```
+
+**Explication de la règle**
+
+La règle cible les événements Sysmon ID 13. Elle combine le mécanisme de persistance (`TargetObject`), l’emplacement et le nom du composant (`Details`). L’association est documentée pour REV-03 ; les données exactes de la valeur Run de REV-01 restent inconnues et la couverture de REV-02 n’est pas établie.
+
+**Validation de la règle**
+
+```bash
+python zircolite.py -e ../tests/revstealer/events_v2.jsonl --jsonl \
+  -r ../revstealer_persistence.yml -p sysmon \
+  -o ../tests/revstealer/results_v2_final.json
+
+python zircolite.py -e ../evtx-benign/ \
+  -r ../revstealer_persistence.yml -p sysmon \
+  -o ../tests/revstealer/persistence_benign_results.json
+```
+
+**Résultat :** 2 détections sur les 2 scénarios positifs, aucune sur les 6 négatifs ni sur les 15 952 événements authentiques ID 13. .
+
+### 5.2. Règle Sigma RevStealer  Exécution
+
+J’ai créé une seconde règle pour détecter les composants observés dans les trois échantillons lorsqu’ils sont exécutés depuis AppData ou Temp.
+
+**Règle complète  `revstealer_execution.yml` 
+
+```yaml
+title: RevStealer Suspicious Component Execution
+id: 95af2a3c-6e91-4bc8-a5d7-21f0489c7e32
+status: experimental
+description: Detects execution of components associated with observed RevStealer samples from suspicious locations.
+author: Yohan Boux
+
+logsource:
+    category: process_creation
+    product: windows
+detection:
+    selection_component:
+        Image|endswith:
+            - '\OneNoteShellManager.exe'
+            - '\OneNoteRuntimeBroker.exe'
+            - '\RealtekSyncAgent.exe'
+    selection_location:
+        Image|contains:
+            - '\AppData\'
+            - '\Temp\'
+    condition: selection_component and selection_location
+falsepositives:
+    - Legitimate applications using identical executable names in user directories
+level: high
+```
+
+**Explication de la règle**
+
+La règle cible les événements Sysmon ID 1. Elle vérifie le nom du processus et son emplacement. Elle ne dépend pas d’une IP ou d’un hash, mais reste liée aux noms des composants.
+
+**Validation de la règle**
+
+```bash
+python zircolite.py -e ../tests/revstealer/execution_events.jsonl --jsonl \
+  -r ../revstealer_execution.yml -p sysmon \
+  -o ../tests/revstealer/execution_results.json
+
+python zircolite.py -e ../evtx-benign/ \
+  -r ../revstealer_execution.yml -p sysmon \
+  -o ../tests/revstealer/execution_benign_results.json
+```
+
+**Résultat :** les 3 scénarios positifs reconstruits sont détectés, sans alerte sur les 6 négatifs ni sur les 758 événements authentiques ID 1.
+
+### 5.3. Règle Sigma Rhadamanthys  Double extension
+
+Lors de l’analyse de RHADA-02, j’ai observé l’exécution d’un script portant une double extension. 
+
+**Règle complète `rhadamanthys_execution.yml` 
+
+```yaml
+title: Suspicious Double Extension Script Execution
+id: b7f142ce-3d82-4c65-9a21-6e084d2f7103
+status: experimental
+description: Detects direct command interpreter execution of scripts disguised as image files.
+author: Yohan Boux
+date: 2026-12-09
+modified: 2026-12-09
+
+logsource:
+    category: process_creation
+    product: windows
+detection:
+    selection_process:
+        Image|endswith: '\cmd.exe'
+    selection_execution:
+        CommandLine|re: '(?i)\s/[ck]\s+"?(?:[a-z]:\\|\.\\)[^"\r\n]*\.(?:jpg|jpeg|png)\.(?:bat|cmd)(?:"|\s|$)'
+    condition: selection_process and selection_execution
+falsepositives:
+    - Legitimate execution of scripts with unusual double extensions
+    - Authorized security testing
+level: medium
+```
+
+**Explication de la règle**
+
+La règle recherche `cmd.exe` et une ligne de commande correspondant à l’invocation d’un script à double extension image et batch/CMD. Les extensions autres que `.jpg.bat` sont des généralisations. La ligne de commande originale complète n’est pas disponible et l’expression régulière ne couvre pas toute la syntaxe de cmd.exe.
+
+**Validation de la règle**
+
+```bash
+sigma check ../rhadamanthys_execution.yml
+
+python zircolite.py -e ../tests/rhadamanthys/execution_events_v3.jsonl --jsonl \
+  -r ../rhadamanthys_execution.yml -p sysmon \
+  -o ../tests/rhadamanthys/execution_results_v4.json
+
+python zircolite.py -e ../tests/rhadamanthys/execution_validation_v4.jsonl --jsonl \
+  -r ../rhadamanthys_execution.yml -p sysmon \
+  -o ../tests/rhadamanthys/validation_results_v4.json
+
+python zircolite.py -e ../evtx-benign/ \
+  -r ../rhadamanthys_execution.yml -p sysmon \
+  -o ../tests/rhadamanthys/execution_benign_results_v4.json
+```
+
+**Résultat :** les 6 scénarios positifs sont détectés, sans alerte sur les 12 négatifs ni sur les 758 événements authentiques.
+
+### 5.4. Règle Sigma Rhadamanthys  Rundll32
+
+Les rapports de RHADA-01 montrent la création de Rundll32 sans argument apparent. J’ai donc retenu ce motif sans imposer de chemin au processus parent.
+
+**Règle complète `rhadamanthys_rundll32.yml` 
+
+```yaml
+title: Rundll32 Execution Without Arguments
+id: 5e729ae1-9c34-4f82-b672-1d3e87a62c91
+status: experimental
+description: Detects SysWOW64 Rundll32 execution without arguments as observed in RHADA-01 process tree.
+author: Yohan Boux
+date: 2026-12-09
+
+logsource:
+    category: process_creation
+    product: windows
+detection:
+    selection_image:
+        Image|endswith: '\SysWOW64\rundll32.exe'
+    selection_command:
+        CommandLine|re: '(?i)^\s*"?(?:[a-z]:\\Windows|%windir%)\\SysWOW64\\rundll32\.exe"?\s*$'
+    condition: selection_image and selection_command
+falsepositives:
+    - Legitimate Rundll32 execution without arguments
+    - Administrative testing
+    - Software execution errors
+level: medium
+```
+
+**Explication de la règle**
+
+La règle cible les événements Sysmon ID 1 et vérifie que la ligne de commande contient uniquement le chemin de Rundll32 dans SysWOW64, avec ou sans guillemets. Elle ne détecte pas directement l’injection mémoire.
+
+**Validation de la règle**
+
+```bash
+python zircolite.py -e ../evtx-benign/ \
+  -r ../rhadamanthys_rundll32.yml -p sysmon \
+  -o ../tests/rhadamanthys/rundll32_benign_results.json
+
+python zircolite.py -e ../tests/rhadamanthys/rundll32_events.jsonl --jsonl \
+  -r ../rhadamanthys_rundll32.yml -p sysmon \
+  -o ../tests/rhadamanthys/rundll32_results.json
+```
+
+**Résultat :** les 3 scénarios positifs sont détectés. Les 4 autres scénarios négatifs et les 758 événements authentiques ne déclenchent rien. .
+
+J’ai également écarté une règle de découverte système dont les commandes n’étaient pas démontrées dans les rapports.
