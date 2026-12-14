@@ -9,7 +9,6 @@
 6. Bilan des tests et comparaison des résultats
 7. Limites, difficultés rencontrées et pistes d’amélioration
 8. Conclusion
-9. Sources et références
 
 ## Objectif et périmètre
 Quels comportements de RevStealer et Rhadamanthys permettent de créer des règles de détection tout en limitant les faux positifs ?
@@ -308,3 +307,34 @@ python zircolite.py -e ../tests/rhadamanthys/rundll32_events.jsonl --jsonl \
 **Résultat :** les 3 scénarios positifs sont détectés. Les 4 autres scénarios négatifs et les 758 événements authentiques ne déclenchent rien. .
 
 J’ai également écarté une règle de découverte système dont les commandes n’étaient pas démontrées dans les rapports.
+
+
+## 6. Bilan des tests et comparaison des résultats
+
+Les métriques concernent uniquement les événements synthétiques étiquetés.
+
+| Règle | Événements authentiques traités | Alertes | Durée rapportée |
+|---|---:|---:|---:|
+| RevStealer persistance | 15 952 | 0 | 2,6 s |
+| RevStealer exécution | 758 | 0 | 1,7 s |
+| Rhadamanthys double extension | 758 | 0 | 1,7 s |
+| Rhadamanthys Rundll32 | 758 | 0 | 1,7 s |
+
+Les trois règles ID 1 utilisent le même corpus de 758 événements. Les journaux authentiques ne sont pas individuellement étiquetés : l’absence d’alerte ne garantit pas l’absence de faux positifs .
+
+## 7. Limites, difficultés rencontrées et pistes d’amélioration
+
+Ma principale difficulté a été de transformer les observations de sandbox en règles sans ajouter de comportements non démontrés. J’ai également rencontré des différences de comptage entre Chainsaw et Zircolite, dont la cause n’a pas été établie. Les résultats utilisent les comptages Zircolite.
+
+L’étude reste limitée à cinq échantillons. Les tests positifs sont synthétiques ce qui limite l’évaluation des détections liées aux manipulations mémoire.
+
+Pour aller plus loin, j’aimerais tester les règles sur des journaux issus d’analyses contrôlées des malwares, élargir le corpus légitime et évaluer les alertes dans un SIEM.
+
+## 8. Conclusion
+
+Ce projet m’a permis de passer de l’analyse des échantillons à la création de quatre règles Sigma expérimentales, sans dépendre directement des infrastructures réseau.
+
+Sur les 43 événements synthétiques, les règles détectent les 14 scénarios positifs et produisent un seul faux positif. Aucune alerte n’a été observée sur les journaux authentiques étudiés.
+
+**Ce que j’en retiens :** les tests négatifs sont essentiels pour améliorer la précision d’une règle. Ces résultats valident son fonctionnement sur les événements préparés, mais ne garantissent pas son efficacité sur toutes les variantes des deux familles.
+
